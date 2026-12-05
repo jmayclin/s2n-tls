@@ -1223,7 +1223,6 @@ int main(int argc, char **argv)
 
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
-            conn->client_hello.extensions.count = 1;
 
             /* The psk key exchange modes and keyshare extensions need to be received to use a psk */
             conn->psk_params.psk_ke_mode = S2N_PSK_DHE_KE;
@@ -1264,7 +1263,6 @@ int main(int argc, char **argv)
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
             EXPECT_OK(s2n_connection_set_psk_type(conn, S2N_PSK_TYPE_EXTERNAL));
-            conn->client_hello.extensions.count = 1;
 
             /* The psk_ke_modes and keyshare extensions need to be received to use a psk */
             conn->psk_params.psk_ke_mode = S2N_PSK_DHE_KE;
@@ -1305,7 +1303,6 @@ int main(int argc, char **argv)
 
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
-            conn->client_hello.extensions.count = 1;
 
             /* Setup the extension */
             struct s2n_stuffer extension = { 0 };
@@ -1327,7 +1324,6 @@ int main(int argc, char **argv)
             const uint8_t extension_data[] = { 0 };
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
-            conn->client_hello.extensions.count = 1;
 
             /* Setup the extension */
             struct s2n_stuffer extension = { 0 };
@@ -1351,7 +1347,6 @@ int main(int argc, char **argv)
             const uint8_t extension_data[] = { 0 };
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
-            conn->client_hello.extensions.count = 1;
 
             /* Setup the extension */
             struct s2n_stuffer extension = { 0 };
@@ -1374,17 +1369,31 @@ int main(int argc, char **argv)
             s2n_extension_type_id psk_ext_id = 0;
             EXPECT_SUCCESS(s2n_extension_supported_iana_value_to_id(TLS_EXTENSION_PRE_SHARED_KEY, &psk_ext_id));
 
-            struct s2n_stuffer extension = { 0 };
+            uint8_t extension_data[] = { 0x00 };
+            struct s2n_blob extension_blob = { 0 };
+            EXPECT_SUCCESS(s2n_blob_init(&extension_blob, extension_data, sizeof(extension_data)));
+
             struct s2n_connection *conn = NULL;
             EXPECT_NOT_NULL(conn = s2n_connection_new(S2N_SERVER));
+            conn->actual_protocol_version = S2N_TLS13;
 
-            conn->client_hello.extensions.count = 2;
-            conn->client_hello.extensions.parsed_extensions[psk_ext_id].wire_index = 0;
-            EXPECT_FAILURE_WITH_ERRNO(s2n_client_psk_recv(conn, &extension), S2N_ERR_UNSUPPORTED_EXTENSION);
+            s2n_parsed_extensions_list list = { 0 };
+            list.parsed_extensions[psk_ext_id].extension_type = TLS_EXTENSION_PRE_SHARED_KEY;
+            list.parsed_extensions[psk_ext_id].extension = extension_blob;
 
-            conn->client_hello.extensions.count = 5;
-            conn->client_hello.extensions.parsed_extensions[psk_ext_id].wire_index = 1;
-            EXPECT_FAILURE_WITH_ERRNO(s2n_client_psk_recv(conn, &extension), S2N_ERR_UNSUPPORTED_EXTENSION);
+            list.count = 2;
+            list.parsed_extensions[psk_ext_id].wire_index = 0;
+            EXPECT_FAILURE_WITH_ERRNO(s2n_extension_process(&s2n_client_psk_extension, conn, &list),
+                    S2N_ERR_UNSUPPORTED_EXTENSION);
+
+            list.count = 5;
+            list.parsed_extensions[psk_ext_id].wire_index = 1;
+            EXPECT_FAILURE_WITH_ERRNO(s2n_extension_process(&s2n_client_psk_extension, conn, &list),
+                    S2N_ERR_UNSUPPORTED_EXTENSION);
+
+            /* The extension is ignored, and therefore not required to be last, before TLS1.3 */
+            conn->actual_protocol_version = S2N_TLS12;
+            EXPECT_SUCCESS(s2n_extension_process(&s2n_client_psk_extension, conn, &list));
 
             EXPECT_SUCCESS(s2n_connection_free(conn));
         };
@@ -1405,7 +1414,6 @@ int main(int argc, char **argv)
             EXPECT_NOT_NULL(server_conn = s2n_connection_new(S2N_SERVER));
             EXPECT_OK(s2n_connection_set_psk_type(server_conn, S2N_PSK_TYPE_EXTERNAL));
             struct s2n_stuffer *server_in = &server_conn->handshake.io;
-            server_conn->client_hello.extensions.count = 1;
 
             /* The psk key exchange modes and keyshare extensions need to be received to use a psk */
             server_conn->psk_params.psk_ke_mode = S2N_PSK_DHE_KE;
@@ -1655,7 +1663,6 @@ int main(int argc, char **argv)
         struct s2n_stuffer *server_in = &server_conn->handshake.io;
         /* s2n_client_psk_recv checks that extensions.count > 0 and that PSK is the last
          * extension. Set to 1 because we bypass normal ClientHello parsing. */
-        server_conn->client_hello.extensions.count = 1;
 
         server_conn->psk_params.psk_ke_mode = S2N_PSK_DHE_KE;
         S2N_CBIT_SET(server_conn->extension_requests_received, psk_ke_mode_id);

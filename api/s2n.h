@@ -1511,6 +1511,9 @@ struct s2n_client_hello;
  * Earliest point during the handshake when this structure is available for use is in the
  * client_hello_callback (see s2n_config_set_client_hello_cb()).
  *
+ * If the server sends a HelloRetryRequest, the client sends a second Client Hello. The handle
+ * continues to refer to the first Client Hello that the client sent.
+ *
  * @param conn The connection object containing the client hello
  * @returns A handle to the s2n_client_hello structure holding the client hello message sent by the client during the handshake. NULL is returned if a Client Hello has not yet been received and parsed.
  */

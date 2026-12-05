@@ -44,6 +44,14 @@ const s2n_extension_type s2n_client_psk_extension = {
     .recv = s2n_client_psk_recv,
     .should_send = s2n_client_psk_should_send,
     .if_missing = s2n_client_psk_is_missing,
+    /**
+     *= https://www.rfc-editor.org/rfc/rfc8446#section-4.2.11
+     *# The "pre_shared_key" extension MUST be the last extension in the
+     *# ClientHello (this facilitates implementation as described below).
+     *# Servers MUST check that it is the last extension and otherwise fail
+     *# the handshake with an "illegal_parameter" alert.
+     */
+    .must_be_last = true,
 };
 
 int s2n_client_psk_is_missing(struct s2n_connection *conn)
@@ -365,20 +373,6 @@ static S2N_RESULT s2n_client_psk_recv_binders(struct s2n_connection *conn, struc
 int s2n_client_psk_recv(struct s2n_connection *conn, struct s2n_stuffer *extension)
 {
     POSIX_ENSURE_REF(conn);
-
-    /**
-     *= https://www.rfc-editor.org/rfc/rfc8446#section-4.2.11
-     *# The "pre_shared_key" extension MUST be the last extension in the
-     *# ClientHello (this facilitates implementation as described below).
-     *# Servers MUST check that it is the last extension and otherwise fail
-     *# the handshake with an "illegal_parameter" alert.
-     */
-    s2n_extension_type_id psk_ext_id = 0;
-    POSIX_GUARD(s2n_extension_supported_iana_value_to_id(TLS_EXTENSION_PRE_SHARED_KEY, &psk_ext_id));
-    POSIX_ENSURE_NE(conn->client_hello.extensions.count, 0);
-    uint16_t last_wire_index = conn->client_hello.extensions.count - 1;
-    uint16_t extension_wire_index = conn->client_hello.extensions.parsed_extensions[psk_ext_id].wire_index;
-    POSIX_ENSURE(extension_wire_index == last_wire_index, S2N_ERR_UNSUPPORTED_EXTENSION);
 
     /**
      *= https://www.rfc-editor.org/rfc/rfc8446#section-4.2.9

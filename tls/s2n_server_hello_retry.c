@@ -49,7 +49,6 @@ int s2n_server_hello_retry_send(struct s2n_connection *conn)
 
     /* Reset handshake values */
     conn->handshake.client_hello_received = 0;
-    conn->client_hello.parsed = 0;
     POSIX_CHECKED_MEMSET((uint8_t *) conn->extension_requests_received, 0, sizeof(s2n_extension_bitfield));
 
     return 0;

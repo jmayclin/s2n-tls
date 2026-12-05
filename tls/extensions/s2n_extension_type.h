@@ -48,6 +48,9 @@ typedef struct {
 
     /* Handler called if an extension is not received */
     int (*if_missing)(struct s2n_connection *conn);
+
+    /* The extension must be the last extension in the extension list */
+    unsigned must_be_last : 1;
 } s2n_extension_type;
 
 static const uint16_t s2n_supported_extensions[] = {

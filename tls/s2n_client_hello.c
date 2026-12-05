@@ -228,17 +228,11 @@ int s2n_collect_client_hello(struct s2n_client_hello *ch, struct s2n_stuffer *so
 }
 
 static S2N_RESULT s2n_client_hello_verify_for_retry(struct s2n_connection *conn,
-        struct s2n_client_hello *old_ch, struct s2n_client_hello *new_ch,
-        uint8_t *previous_client_random)
+        struct s2n_client_hello *old_ch, struct s2n_client_hello *new_ch)
 {
     RESULT_ENSURE_REF(conn);
     RESULT_ENSURE_REF(old_ch);
     RESULT_ENSURE_REF(new_ch);
-    RESULT_ENSURE_REF(previous_client_random);
-
-    if (!s2n_is_hello_retry_handshake(conn)) {
-        return S2N_RESULT_OK;
-    }
 
     /*
      *= https://www.rfc-editor.org/rfc/rfc8446#section-4.1.2
@@ -266,8 +260,8 @@ static S2N_RESULT s2n_client_hello_verify_for_retry(struct s2n_connection *conn,
          * fail this validation.
          */
         RESULT_ENSURE(s2n_constant_time_equals(
-                              previous_client_random,
-                              conn->client_hello.random,
+                              old_ch->random,
+                              new_ch->random,
                               S2N_TLS_RANDOM_DATA_LEN),
                 S2N_ERR_BAD_MESSAGE);
 
@@ -440,29 +434,10 @@ S2N_RESULT s2n_client_hello_parse_raw(struct s2n_client_hello *client_hello)
     return S2N_RESULT_OK;
 }
 
+/* Parse the first ClientHello into conn->client_hello. */
 int s2n_parse_client_hello(struct s2n_connection *conn)
 {
     POSIX_ENSURE_REF(conn);
-
-    /* SSLv2 ClientHellos are not allowed during a HelloRetryRequest */
-    if (s2n_is_hello_retry_handshake(conn)) {
-        POSIX_ENSURE(!conn->client_hello.sslv2, S2N_ERR_BAD_MESSAGE);
-    }
-
-    /* If a retry, move the old version of the client hello
-     * somewhere safe so we can compare it to the new client hello later.
-     */
-    DEFER_CLEANUP(struct s2n_client_hello previous_hello_retry = conn->client_hello,
-            s2n_client_hello_free_raw_message);
-
-    /* Save the client random before clearing for retry validation */
-    uint8_t previous_client_random[S2N_TLS_RANDOM_DATA_LEN] = { 0 };
-    POSIX_CHECKED_MEMCPY(previous_client_random, conn->client_hello.random,
-            S2N_TLS_RANDOM_DATA_LEN);
-
-    if (s2n_is_hello_retry_handshake(conn)) {
-        POSIX_CHECKED_MEMSET(&conn->client_hello, 0, sizeof(struct s2n_client_hello));
-    }
 
     POSIX_GUARD(s2n_collect_client_hello(&conn->client_hello, &conn->handshake.io));
 
@@ -484,8 +459,31 @@ int s2n_parse_client_hello(struct s2n_connection *conn)
     conn->session_id_len = conn->client_hello.session_id.size;
     POSIX_CHECKED_MEMCPY(conn->session_id, conn->client_hello.session_id.data, conn->session_id_len);
 
-    POSIX_GUARD_RESULT(s2n_client_hello_verify_for_retry(conn,
-            &previous_hello_retry, &conn->client_hello, previous_client_random));
+    return S2N_SUCCESS;
+}
+
+/*
+ * Parse the second ClientHello of a hello retry handshake into retry_hello.
+ *
+ * conn->client_hello is left as the first ClientHello. The caller owns retry_hello's raw message.
+ */
+static int s2n_parse_retry_client_hello(struct s2n_connection *conn, struct s2n_client_hello *retry_hello)
+{
+    POSIX_ENSURE_REF(conn);
+    POSIX_ENSURE_REF(retry_hello);
+
+    /* SSLv2 ClientHellos are not allowed during a HelloRetryRequest */
+    POSIX_ENSURE(!conn->client_hello.sslv2, S2N_ERR_BAD_MESSAGE);
+
+    POSIX_GUARD(s2n_collect_client_hello(retry_hello, &conn->handshake.io));
+    POSIX_GUARD_RESULT(s2n_client_hello_parse_raw(retry_hello));
+
+    conn->client_protocol_version = S2N_MIN(retry_hello->legacy_version, S2N_TLS12);
+
+    conn->session_id_len = retry_hello->session_id.size;
+    POSIX_CHECKED_MEMCPY(conn->session_id, retry_hello->session_id.data, conn->session_id_len);
+
+    POSIX_GUARD_RESULT(s2n_client_hello_verify_for_retry(conn, &conn->client_hello, retry_hello));
     return S2N_SUCCESS;
 }
 
@@ -531,16 +529,15 @@ struct s2n_client_hello *s2n_client_hello_parse_message(const uint8_t *raw_messa
     return result;
 }
 
-int s2n_process_client_hello(struct s2n_connection *conn)
+int s2n_process_client_hello(struct s2n_connection *conn, struct s2n_client_hello *client_hello)
 {
     POSIX_ENSURE_REF(conn);
+    POSIX_ENSURE_REF(client_hello);
     POSIX_ENSURE_REF(conn->secure);
     POSIX_ENSURE_REF(conn->secure->cipher_suite);
 
     /* Client hello is parsed and config is finalized.
      * Negotiate protocol version, cipher suite, ALPN, select a cert, etc. */
-    struct s2n_client_hello *client_hello = &conn->client_hello;
-
     const struct s2n_security_policy *security_policy = NULL;
     POSIX_GUARD(s2n_connection_get_security_policy(conn, &security_policy));
 
@@ -577,7 +574,7 @@ int s2n_process_client_hello(struct s2n_connection *conn)
         conn->kex_params.server_ecc_evp_params.negotiated_curve = ecc_pref->ecc_curves[0];
     }
 
-    POSIX_GUARD(s2n_extension_list_process(S2N_EXTENSION_LIST_CLIENT_HELLO, conn, &conn->client_hello.extensions));
+    POSIX_GUARD(s2n_extension_list_process(S2N_EXTENSION_LIST_CLIENT_HELLO, conn, &client_hello->extensions));
 
     /* After parsing extensions, select a curve and corresponding keyshare to use */
     if (conn->actual_protocol_version >= S2N_TLS13) {
@@ -669,9 +666,30 @@ fail:
     RESULT_BAIL(S2N_ERR_CANCELLED);
 }
 
+/*
+ * The second ClientHello of a hello retry handshake is parsed and processed within a single call,
+ * so it only needs to live for the duration of this function. conn->client_hello remains the
+ * first ClientHello.
+ *
+ * Its raw message is copied out of conn->handshake.io because processing the extensions can modify
+ * it in place (e.g. decrypting a PSK ticket), and the handshake transcript and PSK binder are
+ * computed from conn->handshake.io afterwards.
+ */
+static int s2n_client_hello_retry_recv(struct s2n_connection *conn)
+{
+    DEFER_CLEANUP(struct s2n_client_hello retry_hello = { 0 }, s2n_client_hello_free_raw_message);
+    POSIX_GUARD(s2n_parse_retry_client_hello(conn, &retry_hello));
+    POSIX_GUARD(s2n_process_client_hello(conn, &retry_hello));
+    return S2N_SUCCESS;
+}
+
 int s2n_client_hello_recv(struct s2n_connection *conn)
 {
     POSIX_ENSURE(!conn->client_hello.callback_async_blocked, S2N_ERR_ASYNC_BLOCKED);
+
+    if (s2n_is_hello_retry_handshake(conn)) {
+        return s2n_client_hello_retry_recv(conn);
+    }
 
     /* Only parse the ClientHello once */
     if (!conn->client_hello.parsed) {
@@ -680,12 +698,10 @@ int s2n_client_hello_recv(struct s2n_connection *conn)
         conn->client_hello.parsed = true;
     }
 
-    /* Only invoke the ClientHello callback once.
-     * This means that we do NOT invoke the callback again on the second ClientHello
-     * in a TLS1.3 retry handshake. We explicitly check for a retry because the
-     * callback state may have been cleared while parsing the second ClientHello.
+    /* Only invoke the ClientHello callback once. The callback is not invoked again
+     * on the second ClientHello in a TLS1.3 retry handshake.
      */
-    if (!conn->client_hello.callback_invoked && !IS_HELLO_RETRY_HANDSHAKE(conn)) {
+    if (!conn->client_hello.callback_invoked) {
         /* Mark the client hello callback as invoked to avoid calling it again. */
         conn->client_hello.callback_invoked = true;
 
@@ -702,7 +718,7 @@ int s2n_client_hello_recv(struct s2n_connection *conn)
         }
     }
 
-    POSIX_GUARD(s2n_process_client_hello(conn));
+    POSIX_GUARD(s2n_process_client_hello(conn, &conn->client_hello));
 
     return 0;
 }

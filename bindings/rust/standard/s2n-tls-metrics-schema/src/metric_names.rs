@@ -175,6 +175,12 @@ fn client_issue_metric_name(slot: usize, prefix: &'static str) -> &'static str {
     telemetry_label(slot, ClientIssue::key_from_slot(slot).unwrap(), prefix)
 }
 
+pub const KEY_SHARE_GROUPS: CounterGroup = CounterGroup {
+    prefix: "group.key_share",
+    count: GROUP_COUNT,
+    name_from_slot: group_metric_name,
+};
+
 pub const ALERTS: CounterGroup = CounterGroup {
     prefix: "alert",
     count: DEFINED_ALERTS_COUNT,

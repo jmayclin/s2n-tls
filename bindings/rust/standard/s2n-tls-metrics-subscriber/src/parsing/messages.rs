@@ -81,3 +81,26 @@ impl<'a> DecoderValue<'a> for SignatureSchemeList<'a> {
         Ok((value, bytes))
     }
 }
+
+/// Defined in https://www.rfc-editor.org/rfc/rfc8446#section-4.2.8
+///
+/// Only the group of each `KeyShareEntry` is retained.
+pub(crate) struct KeyShareClientHello {
+    pub groups: Vec<Group>,
+}
+
+impl<'a> DecoderValue<'a> for KeyShareClientHello {
+    fn decode(bytes: DecoderBuffer<'a>) -> s2n_codec::DecoderBufferResult<'a, Self> {
+        let (mut client_shares, bytes) = bytes.decode_slice_with_len_prefix::<u16>()?;
+
+        let mut groups = Vec::new();
+        while !client_shares.is_empty() {
+            let (group, remaining) = client_shares.decode::<u16>()?;
+            let (_key_exchange, remaining) = remaining.decode_slice_with_len_prefix::<u16>()?;
+            groups.push(Group(s2n_codec::zerocopy::U16::new(group)));
+            client_shares = remaining;
+        }
+
+        Ok((Self { groups }, bytes))
+    }
+}

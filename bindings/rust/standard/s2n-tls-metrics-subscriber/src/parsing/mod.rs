@@ -19,7 +19,8 @@ use s2n_tls::{client_hello::ClientHello as S2NClientHello, error::Fallible};
 use s2n_tls_sys::{s2n_client_hello_get_extension_by_id, s2n_client_hello_get_extension_length};
 
 use crate::parsing::messages::{
-    ClientHello, SignatureSchemeList, SupportedGroups, SupportedVersionsClientHello,
+    ClientHello, KeyShareClientHello, SignatureSchemeList, SupportedGroups,
+    SupportedVersionsClientHello,
 };
 use s2n_tls_metrics_schema::static_lists::{Cipher, Group, Signature, Version};
 
@@ -36,6 +37,7 @@ pub(crate) struct ClientHelloSupportedParameters {
     ciphers: Vec<Cipher>,
     groups: Option<Vec<Group>>,
     signatures: Option<Vec<Signature>>,
+    key_share_groups: Vec<Group>,
 }
 
 impl ClientHelloSupportedParameters {
@@ -43,6 +45,7 @@ impl ClientHelloSupportedParameters {
     const SUPPORTED_GROUPS_ID: u16 = 10;
     const SUPPORTED_VERSIONS_ID: u16 = 43;
     const SIGNATURE_ALGORITHMS_ID: u16 = 13;
+    const KEY_SHARE_ID: u16 = 51;
 
     /// Parse all four supported-parameter lists up front. Subsequent
     /// accessor calls return slices into these owned `Vec`s and do not
@@ -81,11 +84,24 @@ impl ClientHelloSupportedParameters {
             None => None,
         };
 
+        // The key_share extension is only sent by TLS 1.3 clients. After a
+        // HelloRetryRequest the second ClientHello contains a single key share
+        // for the group selected by the server. s2n-tls retains the first
+        // ClientHello, so this is the full list that the client offered.
+        let key_share_groups = match client_hello.get_extension(Self::KEY_SHARE_ID)? {
+            Some(buffer) => {
+                let parsed = DecoderBuffer::new(&buffer).decode_exact::<KeyShareClientHello>()?;
+                parsed.groups
+            }
+            None => Vec::new(),
+        };
+
         Ok(Self {
             versions,
             ciphers,
             groups,
             signatures,
+            key_share_groups,
         })
     }
 
@@ -105,6 +121,11 @@ impl ClientHelloSupportedParameters {
         self.signatures.as_deref()
     }
 
+    /// The groups of the key shares sent in the ClientHello.
+    pub fn key_share_groups(&self) -> &[Group] {
+        &self.key_share_groups
+    }
+
     /// Test-only constructor for building synthetic parameters without a real
     /// ClientHello.
     #[cfg(test)]
@@ -119,6 +140,7 @@ impl ClientHelloSupportedParameters {
             ciphers,
             groups,
             signatures,
+            key_share_groups: Vec::new(),
         }
     }
 }

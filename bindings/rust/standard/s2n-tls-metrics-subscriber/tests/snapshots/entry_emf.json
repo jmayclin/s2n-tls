@@ -116,6 +116,9 @@
             "Name": "signature_scheme.supported.rsa_pss_rsae_sha512"
           },
           {
+            "Name": "group.key_share.secp256r1"
+          },
+          {
             "Name": "cert.server.leaf.key.Rsa4096"
           },
           {
@@ -231,6 +234,7 @@
   "compatibility.negotiated.cnsa2": 0,
   "compatibility.negotiated.fips20251201": 2,
   "compatibility.negotiated.general20251201": 2,
+  "group.key_share.secp256r1": 2,
   "group.negotiated.secp256r1": 2,
   "group.supported.secp256r1": 2,
   "group.supported.secp384r1": 2,

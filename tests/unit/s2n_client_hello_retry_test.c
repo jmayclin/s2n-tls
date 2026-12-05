@@ -40,7 +40,7 @@
 #define HELLO_RETRY_MSG_NO  1
 #define SERVER_HELLO_MSG_NO 5
 
-int s2n_parse_client_hello(struct s2n_connection *conn);
+S2N_RESULT s2n_client_hello_parse_raw(struct s2n_client_hello *client_hello);
 
 static int s2n_client_hello_cb_with_get_server_name(struct s2n_connection *conn, void *ctx)
 {
@@ -1098,10 +1098,10 @@ int main(int argc, char **argv)
 
             EXPECT_SUCCESS(s2n_negotiate_test_server_and_client(server_conn, client_conn));
 
-            /* Ensure that the supported versions extension changed. */
-            ssize_t second_supported_versions_length = s2n_client_hello_get_extension_length(client_hello,
+            /* The server's ClientHello is still the first ClientHello */
+            ssize_t final_supported_versions_length = s2n_client_hello_get_extension_length(client_hello,
                     S2N_EXTENSION_SUPPORTED_VERSIONS);
-            EXPECT_TRUE(first_supported_versions_length != second_supported_versions_length);
+            EXPECT_EQUAL(first_supported_versions_length, final_supported_versions_length);
         }
 
         /* Test: The server rejects a supported versions extension with < TLS 1.3 in the second ClientHello */
@@ -1138,29 +1138,28 @@ int main(int argc, char **argv)
             EXPECT_SUCCESS(s2n_stuffer_copy(&client_conn->handshake.io, &server_conn->handshake.io,
                     s2n_stuffer_data_available(&client_conn->handshake.io)));
 
-            /* Parse the ClientHello, but don't process the extensions yet. */
-            EXPECT_SUCCESS(s2n_parse_client_hello(server_conn));
-            server_conn->client_hello.parsed = true;
+            /* Find the supported versions extension in a copy of the second ClientHello */
+            uint32_t message_size = s2n_stuffer_data_available(&server_conn->handshake.io);
+            DEFER_CLEANUP(struct s2n_blob message_copy = { 0 }, s2n_free);
+            EXPECT_SUCCESS(s2n_alloc(&message_copy, message_size));
+            EXPECT_MEMCPY_SUCCESS(message_copy.data, server_conn->handshake.io.blob.data, message_size);
+            struct s2n_client_hello second_client_hello = { .raw_message = message_copy };
+            EXPECT_OK(s2n_client_hello_parse_raw(&second_client_hello));
 
-            uint8_t extension_data[3] = { 0 };
-            struct s2n_blob extension_blob = { 0 };
-            EXPECT_SUCCESS(s2n_blob_init(&extension_blob, extension_data, sizeof(extension_data)));
-            struct s2n_stuffer extension_stuffer = { 0 };
-            EXPECT_SUCCESS(s2n_stuffer_init(&extension_stuffer, &extension_blob));
-
-            /* Overwrite the received supported versions extension with only the test version. */
-            uint8_t extension_length = 2;
-            EXPECT_SUCCESS(s2n_stuffer_write_uint8(&extension_stuffer, extension_length));
-            EXPECT_SUCCESS(s2n_stuffer_write_uint8(&extension_stuffer, test_version / 10));
-            EXPECT_SUCCESS(s2n_stuffer_write_uint8(&extension_stuffer, test_version % 10));
-
-            struct s2n_client_hello *second_client_hello = s2n_connection_get_client_hello(server_conn);
-            EXPECT_NOT_NULL(second_client_hello);
             s2n_extension_type_id supported_versions_id = 0;
             EXPECT_SUCCESS(s2n_extension_supported_iana_value_to_id(S2N_EXTENSION_SUPPORTED_VERSIONS, &supported_versions_id));
-            s2n_parsed_extension *extension = &second_client_hello->extensions.parsed_extensions[supported_versions_id];
-            extension->extension_type = S2N_EXTENSION_SUPPORTED_VERSIONS;
-            extension->extension = extension_blob;
+            s2n_parsed_extension *extension = &second_client_hello.extensions.parsed_extensions[supported_versions_id];
+            EXPECT_EQUAL(extension->extension_type, S2N_EXTENSION_SUPPORTED_VERSIONS);
+
+            /* Overwrite the received supported versions extension with only the test version. */
+            uint8_t *extension_data = server_conn->handshake.io.blob.data + (extension->extension.data - message_copy.data);
+            uint8_t extension_size = extension->extension.size;
+            EXPECT_TRUE(extension_size >= 3);
+            extension_data[0] = extension_size - 1;
+            for (size_t i = 1; i + 1 < extension_size; i += 2) {
+                extension_data[i] = test_version / 10;
+                extension_data[i + 1] = test_version % 10;
+            }
 
             int ret = s2n_client_hello_recv(server_conn);
             if (test_version == S2N_TLS13) {
@@ -1169,6 +1168,55 @@ int main(int argc, char **argv)
                 EXPECT_FAILURE_WITH_ERRNO(ret, S2N_ERR_PROTOCOL_VERSION_UNSUPPORTED);
             }
         }
+
+        /* Test: The server's ClientHello is the first ClientHello, not the second ClientHello */
+        {
+            DEFER_CLEANUP(struct s2n_connection *server_conn = s2n_connection_new(S2N_SERVER),
+                    s2n_connection_ptr_free);
+            EXPECT_NOT_NULL(server_conn);
+            EXPECT_SUCCESS(s2n_connection_set_config(server_conn, config));
+
+            DEFER_CLEANUP(struct s2n_connection *client_conn = s2n_connection_new(S2N_CLIENT),
+                    s2n_connection_ptr_free);
+            EXPECT_NOT_NULL(client_conn);
+            EXPECT_SUCCESS(s2n_connection_set_config(client_conn, config));
+
+            DEFER_CLEANUP(struct s2n_test_io_pair io_pair = { 0 }, s2n_io_pair_close);
+            EXPECT_SUCCESS(s2n_io_pair_init_non_blocking(&io_pair));
+            EXPECT_SUCCESS(s2n_connections_set_io_pair(client_conn, server_conn, &io_pair));
+
+            /* Force the HRR path */
+            client_conn->security_policy_override = &security_policy_test_tls13_retry;
+
+            s2n_blocked_status blocked = 0;
+            EXPECT_OK(s2n_negotiate_until_message(client_conn, &blocked, SERVER_HELLO));
+            EXPECT_OK(s2n_negotiate_until_message(server_conn, &blocked, HELLO_RETRY_MSG));
+
+            struct s2n_client_hello *client_hello = s2n_connection_get_client_hello(server_conn);
+            EXPECT_NOT_NULL(client_hello);
+            uint8_t first_key_shares[S2N_TLS_MAXIMUM_FRAGMENT_LENGTH] = { 0 };
+            ssize_t first_key_shares_size = s2n_client_hello_get_extension_by_id(client_hello,
+                    TLS_EXTENSION_KEY_SHARE, first_key_shares, sizeof(first_key_shares));
+            EXPECT_TRUE(first_key_shares_size > 0);
+
+            EXPECT_SUCCESS(s2n_negotiate_test_server_and_client(server_conn, client_conn));
+            EXPECT_TRUE(IS_HELLO_RETRY_HANDSHAKE(server_conn));
+
+            /* The retry key share is for a different group than the first key share.
+             * Skip the shares size (2) to read the group of the first key share. */
+            uint16_t first_group = (first_key_shares[2] << 8) | first_key_shares[3];
+            const struct s2n_ecc_named_curve *retry_curve = server_conn->kex_params.client_ecc_evp_params.negotiated_curve;
+            EXPECT_NOT_NULL(retry_curve);
+            EXPECT_NOT_EQUAL(first_group, retry_curve->iana_id);
+
+            /* The ClientHello available to the application is still the first ClientHello */
+            EXPECT_EQUAL(s2n_connection_get_client_hello(server_conn), client_hello);
+            uint8_t final_key_shares[S2N_TLS_MAXIMUM_FRAGMENT_LENGTH] = { 0 };
+            ssize_t final_key_shares_size = s2n_client_hello_get_extension_by_id(client_hello,
+                    TLS_EXTENSION_KEY_SHARE, final_key_shares, sizeof(final_key_shares));
+            EXPECT_EQUAL(first_key_shares_size, final_key_shares_size);
+            EXPECT_BYTEARRAY_EQUAL(first_key_shares, final_key_shares, first_key_shares_size);
+        };
 
         /* Test: The server rejects a second ClientHello with a changed extension */
         {
