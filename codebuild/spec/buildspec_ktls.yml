@@ -28,7 +28,7 @@ env:
 phases:
   install:
     commands:
-      - dnf update -y; dnf upgrade -y
+      - dnf update -y --exclude=gh; dnf upgrade -y --exclude=gh
   pre_build:
     commands:
       - id; groupadd nixbld||true
